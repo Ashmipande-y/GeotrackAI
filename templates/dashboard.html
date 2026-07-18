@@ -1,0 +1,249 @@
+<!DOCTYPE html>
+<html>
+<head>
+<title>GeoTrack AI Dashboard</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet/dist/leaflet.css"/>
+<script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+
+<style>
+body{margin:0;font-family:Inter;background:#f1f5f9;color:#0f172a}
+header{padding:18px;background:white;box-shadow:0 2px 10px rgba(0,0,0,.05);
+display:flex;justify-content:space-between;align-items:center}
+.logo{font-size:22px;font-weight:700;color:#2563eb}
+
+.controls{display:flex;gap:10px}
+input,select,button{
+ padding:8px 12px;
+ border-radius:8px;
+ border:1px solid #ddd;
+ font-size:14px;
+}
+button{background:#2563eb;color:white;border:none;cursor:pointer}
+button:hover{background:#1e40af}
+
+.container{
+ padding:25px;
+ display:grid;
+ grid-template-columns:1fr 1fr;
+ gap:25px;
+}
+
+.card{
+ background:white;
+ border-radius:16px;
+ padding:20px;
+ box-shadow:0 5px 20px rgba(0,0,0,.06);
+}
+
+#map{height:350px;border-radius:14px}
+
+table{width:100%;border-collapse:collapse}
+th{font-size:13px;color:#64748b;text-align:left;padding:12px;border-bottom:1px solid #eee}
+td{padding:12px;border-bottom:1px solid #f1f5f9}
+
+.badge{padding:6px 14px;border-radius:30px;font-size:12px;font-weight:600}
+.safe{background:#dcfce7;color:#166534}
+.alert{background:#fee2e2;color:#991b1b}
+
+.bar{width:130px;height:8px;background:#e2e8f0;border-radius:20px;overflow:hidden}
+.fill{height:100%;background:linear-gradient(90deg,#22c55e,#facc15,#ef4444)}
+
+.flashing{animation:flash 1s infinite}
+@keyframes flash{0%,100%{background:#fff}50%{background:#fee2e2}}
+</style>
+</head>
+
+<body>
+
+<header>
+ <div class="logo">GeoTrack AI</div>
+
+ <div class="controls">
+  <input id="search" placeholder="Search vehicle ID">
+  <select id="filter">
+   <option value="ALL">All</option>
+   <option value="SAFE">Safe</option>
+   <option value="ALERT">Alert</option>
+  </select>
+  <button id="startBtn">Start</button>
+ </div>
+</header>
+
+<div class="container">
+
+<div class="card">
+<h3>Live Map</h3>
+<div id="map"></div>
+</div>
+
+<div class="card">
+<h3>Risk Trend</h3>
+<canvas id="chart"></canvas>
+</div>
+
+<div class="card" style="grid-column:span 2">
+<h3>Vehicle Table</h3>
+<table>
+<thead>
+<tr>
+<th>ID</th>
+<th>Status</th>
+<th>Distance</th>
+<th>Risk</th>
+</tr>
+</thead>
+<tbody id="tabledata"></tbody>
+</table>
+</div>
+
+</div>
+
+<audio id="alarm" src="https://actions.google.com/sounds/v1/alarms/beep_short.ogg"></audio>
+
+<script src="https://unpkg.com/leaflet/dist/leaflet.js"></script>
+<script>
+
+// CONFIG
+const SITE_LAT=12.9716;
+const SITE_LON=77.5946;
+const RADIUS=500;
+
+// VEHICLES
+let vehicles=[];
+for(let i=1;i<=10;i++){
+ vehicles.push({
+  id:"V"+i,
+  lat:SITE_LAT+(Math.random()-0.5)/500,
+  lon:SITE_LON+(Math.random()-0.5)/500
+ });
+}
+
+// MAP
+let map=L.map('map').setView([SITE_LAT,SITE_LON],15);
+L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19}).addTo(map);
+
+L.circle([SITE_LAT,SITE_LON],{
+ radius:RADIUS,
+ color:"#ef4444",
+ fillOpacity:.1
+}).addTo(map);
+
+let markers={};
+
+// CHART
+let ctx=document.getElementById("chart");
+let chart=new Chart(ctx,{
+ type:"line",
+ data:{
+  labels:[],
+  datasets:[{
+   label:"Average Risk %",
+   data:[],
+   tension:.3
+  }]
+ },
+ options:{
+  animation:false,
+  scales:{y:{min:0,max:100}}
+ }
+});
+
+function addChartPoint(val){
+ let time=new Date().toLocaleTimeString();
+
+ chart.data.labels.push(time);
+ chart.data.datasets[0].data.push(val);
+
+ if(chart.data.labels.length>20){
+  chart.data.labels.shift();
+  chart.data.datasets[0].data.shift();
+ }
+ chart.update();
+}
+
+// UTILS
+function dist(a,b,c,d){
+ return Math.sqrt((a-c)**2+(b-d)**2)*111000;
+}
+
+function speak(msg){
+ speechSynthesis.speak(new SpeechSynthesisUtterance(msg));
+}
+
+let started=false;
+let lastSpoken={};
+
+document.getElementById("startBtn").onclick=()=>{
+ started=true;
+ document.getElementById("startBtn").style.display="none";
+ update();
+ setInterval(update,2000);
+};
+
+// MAIN LOOP
+function update(){
+
+ if(!started) return;
+
+ let table="";
+ let alarm=document.getElementById("alarm");
+
+ let search=document.getElementById("search").value.toLowerCase();
+ let filter=document.getElementById("filter").value;
+
+ let totalRisk=0;
+
+ vehicles.forEach(v=>{
+
+  v.lat+=(Math.random()-0.5)/1000;
+  v.lon+=(Math.random()-0.5)/1000;
+
+  let distance=dist(SITE_LAT,SITE_LON,v.lat,v.lon);
+  let status=distance>RADIUS?"ALERT":"SAFE";
+  let risk=Math.min(100,(distance/RADIUS)*100).toFixed(0);
+
+  totalRisk+=Number(risk);
+
+  if(!markers[v.id]){
+   markers[v.id]=L.marker([v.lat,v.lon]).addTo(map);
+  }
+  markers[v.id].setLatLng([v.lat,v.lon]);
+
+  if(status==="ALERT"){
+   alarm.play();
+   if(!lastSpoken[v.id]){
+    speak(v.id+" outside zone");
+    lastSpoken[v.id]=true;
+   }
+  }else lastSpoken[v.id]=false;
+
+  // FILTERING
+  if(
+     (filter!=="ALL" && status!==filter) ||
+     !v.id.toLowerCase().includes(search)
+    ) return;
+
+  let badge=`<span class="badge ${status==="ALERT"?"alert":"safe"}">${status}</span>`;
+  let row=status==="ALERT"?"flashing":"";
+
+  table+=`
+   <tr class="${row}">
+    <td>${v.id}</td>
+    <td>${badge}</td>
+    <td>${distance.toFixed(1)} m</td>
+    <td>
+     <div class="bar"><div class="fill" style="width:${risk}%"></div></div>
+     ${risk}%
+    </td>
+   </tr>`;
+ });
+
+ document.getElementById("tabledata").innerHTML=table;
+
+ // update chart
+ addChartPoint(totalRisk/vehicles.length);
+}
+
+</script>
+</body>
+</html>
